@@ -1,6 +1,6 @@
 import type { GroupTokens } from '../types'
 import { GROUP_HEX } from './svg'
-import { marksFor } from './zones'
+import { AGENT_RULES, marksFor } from './zones'
 
 // Terminal drawing: thin heavy-line bars (━) with a per-cell truecolor
 // gradient and a half-cell leading edge (╸), the way TUI libraries do it.
@@ -50,6 +50,18 @@ export function curveStops(window: number): [number, string][] {
     [m.sweetTo / window, TUI.green],
     [m.stretchTo / window, TUI.amber],
     [Math.min(1, (m.stretchTo * 1.25) / window), TUI.red],
+    [1, TUI.red],
+  ]
+}
+
+/** A subagent's stops: green to 80% of the limit, amber at the limit, red after. */
+export function agentStops(window: number, limit: number): [number, string][] {
+  const at = (t: number) => Math.max(0, Math.min(1, t / window))
+  return [
+    [0, TUI.green],
+    [at(limit * AGENT_RULES.nearShare), TUI.green],
+    [at(limit), TUI.amber],
+    [at(limit * 1.1), TUI.red],
     [1, TUI.red],
   ]
 }

@@ -15,18 +15,24 @@ import {
   rankAll,
   recentGroups,
   statusCounts,
+  summaryHeadline,
+  summaryOf,
+  summaryTiles,
 } from './tree'
-import { LIMIT_STOPS, RANK_STOPS, curveStops, fit, gauge, scaleLine, stacked } from './tui'
+import { LIMIT_STOPS, RANK_STOPS, agentStops, curveStops, fit, gauge, scaleLine, stacked } from './tui'
 import type { Run } from './tui'
 import {
   GROUPS,
   ZONE,
+  agentLimitFrom,
   agentToolTokens,
   effortLabel,
   fmtTokens,
+  isOverLimit,
   limitName,
   marksFor,
   modelLabel,
+  nodeZone,
   percentOf,
   sumGroups,
   zoneOf,
@@ -45,7 +51,7 @@ const snapshot = atom({ plugin: 'context-dashboard', key: 'snapshot' } as const,
 })
 const EMPTY_TRACKING: Tracking = { loops: {}, runs: {}, wfAgents: {} }
 const tracking = atom({ plugin: 'context-dashboard', key: 'tracking' } as const, EMPTY_TRACKING, {
-  shape: 'tracking-5',
+  shape: 'tracking-6',
 })
 const view = atom({ plugin: 'context-dashboard', key: 'view' } as const, { recentOpen: false, tick: 0 } as View, {
   shape: 'view-1',
@@ -137,6 +143,24 @@ async function refreshAgents($: EngineInterface): Promise<void> {
   await update($, snapshot, s => ({ ...s, at, agents }))
 }
 
+/** Packs RESUMO tiles ("6 agentes", "2 passaram de 300K"…) into lines of at most `width` cells. */
+function tileLines<T extends { value: string; label: string }>(tiles: T[], width: number): T[][] {
+  const lines: T[][] = []
+  let used = 0
+  for (const t of tiles) {
+    const w = t.value.length + 1 + t.label.length + 2
+    const last = lines[lines.length - 1]
+    if (last && used + w <= width + 2) {
+      last.push(t)
+      used += w
+    } else {
+      lines.push([t])
+      used = w
+    }
+  }
+  return lines
+}
+
 /** Keeps the newest `keep` entries of a record by their `at`. */
 function newest<T extends { at: number }>(rec: Record<string, T>, keep: number): Record<string, T> {
   const entries = Object.entries(rec)
@@ -221,6 +245,8 @@ export const register: Register = (on, options) => {
   // Optional: keep a finished row this many seconds, then move it to RECENTES.
   const keepSeconds = Math.max(0, Number(options.keepSeconds ?? 0) || 0)
   const keepMs = keepSeconds * 1000
+  // Subagent limit in thousands of tokens (default 300): red at or over it.
+  const limit = agentLimitFrom(options.limiteSubagente)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -276,6 +302,7 @@ export const register: Register = (on, options) => {
             effort: e.effort !== undefined ? String(e.effort) : undefined,
             tokens,
             total: (t.loops[key]?.total ?? 0) + tokens + usage.output_tokens,
+            output: (t.loops[key]?.output ?? 0) + usage.output_tokens,
             at,
           },
         },
@@ -334,6 +361,7 @@ export const register: Register = (on, options) => {
     const tree = built?.root ?? null
     const recent = built?.recent ?? []
     const ranking = tree ? rankAll(tree, recent) : []
+    const summary = tree ? summaryOf(tree, recent, limit) : null
     const toggleRecent = () => update($, view, x => ({ ...x, recentOpen: !x.recentOpen }))
     const recentLabel = `${v.recentOpen ? '▾' : '▸'} RECENTES · ${recent.length}`
     const columns = e.props.bodyColumns ?? e.viewport?.columns ?? 44
@@ -342,8 +370,8 @@ export const register: Register = (on, options) => {
     if (e.surface === 'desktop') {
       const { Svg, Box, Button } = $.ui.resolve(e)
       const width = Math.max(280, Math.min(560, Math.round(columns * 7.6)))
-      const panel = panelSvg(s, width, tree, ranking)
-      const list = v.recentOpen && recent.length > 0 ? recentSvg(recent, width) : null
+      const panel = panelSvg(s, width, tree, ranking, limit, summary)
+      const list = v.recentOpen && recent.length > 0 ? recentSvg(recent, width, limit) : null
       return (
         <Box flexDirection="column">
           <Svg source={panel.source} alt={panel.alt} width={width} height={panel.height} />
@@ -401,10 +429,18 @@ export const register: Register = (on, options) => {
     // The mark before a row: zone color while running, then ✓ ✗ ■.
     const markOf = (node: { kind: string; status?: keyof typeof STATUS_MARK; tokens: number; window?: number }) => {
       const st = node.status ?? 'running'
-      if (node.kind === 'main') return { text: '◆', color: ZONE_HEX[zoneOf(node.tokens, node.window ?? 200_000)] }
-      if (st === 'running') return { text: STATUS_MARK.running, color: ZONE_HEX[zoneOf(node.tokens, node.window ?? 200_000)] }
+      const color = ZONE_HEX[nodeZone(node.kind, node.tokens, node.window ?? 200_000, limit)]
+      if (node.kind === 'main') return { text: '◆', color }
+      if (st === 'running') return { text: STATUS_MARK.running, color }
       return { text: STATUS_MARK[st], color: STATUS_HEX[st] }
     }
+    // A row's bar: the orchestrator's curve with the 400K peak, or the subagent rule with the limit mark.
+    const rowBar = (kind: string, tokens: number, win: number, width: number) =>
+      kind === 'main'
+        ? gauge(tokens / win, width, { stops: curveStops(win), mark: marksFor(win).peak / win })
+        : gauge(tokens / win, width, { stops: agentStops(win, limit), mark: limit <= win ? limit / win : undefined })
+    const RED = '#EF4444'
+    const out = (n?: number) => (n ? ` ↑${fmtTokens(n)}` : '')
     const recentRows = recentGroups(recent)
 
     return (
@@ -490,6 +526,23 @@ export const register: Register = (on, options) => {
           </Box>
         )}
 
+        {summary && summary.agents > 0 && (
+          <Box marginTop={1} flexDirection="column">
+            {label('RESUMO')}
+            <Text>{fit(summaryHeadline(summary), W)}</Text>
+            {tileLines(summaryTiles(summary), W).map(line => (
+              <Box flexDirection="row">
+                {line.map(t => (
+                  <Box flexDirection="row" marginRight={2}>
+                    <Text bold color={t.alarm ? RED : undefined}>{t.value}</Text>
+                    <Text color={t.alarm ? RED : undefined} dimColor={!t.alarm}>{` ${t.label}`}</Text>
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        )}
+
         {rows.length > 0 && (
           <Box marginTop={1} flexDirection="column">
             {label(`SUBAGENTES · ${counts}`)}
@@ -517,9 +570,11 @@ export const register: Register = (on, options) => {
               const tail = node.kind === 'agent' && node.status !== 'running'
                 ? ` · ${fmtDuration(node.durationMs)}${node.countdown !== undefined ? ` · some em ${node.countdown}s` : ''}`
                 : ''
-              const peak = marksFor(win).peak
+              const isOver = node.kind === 'agent' && isOverLimit(node.tokens, limit)
               if (node.compact) {
-                const meta = `${modelLabel(node.model)} ${effortLabel(node.effort)} · ${fmtTokens(node.tokens)}${pct !== undefined ? ` ${pct}%` : ''}${tail}`
+                // Tokens first (red when over the limit), then output, model and time.
+                const lead = `${fmtTokens(node.tokens)}${pct !== undefined ? ` ${pct}%` : ''}`
+                const meta = `${out(node.output)} · ${modelLabel(node.model)} ${effortLabel(node.effort)}${tail}`
                 const name = node.task ? `${node.title} · ${node.task}` : node.title
                 return (
                   <Box flexDirection="column">
@@ -531,12 +586,15 @@ export const register: Register = (on, options) => {
                       <Text dimColor={!node.isActive}>{fit(name, Math.max(6, inner - 3))}</Text>
                     </Box>
                     <Box flexDirection="row">
-                      <Text dimColor>{pad}</Text>
-                      <Text dimColor>{fit(`   ${meta}`, inner)}</Text>
+                      <Text dimColor>{`${pad}   `}</Text>
+                      <Text color={isOver ? RED : undefined} bold={isOver} dimColor={!isOver}>
+                        {lead}
+                      </Text>
+                      <Text dimColor>{fit(meta, Math.max(4, inner - 3 - lead.length))}</Text>
                     </Box>
                     <Box flexDirection="row">
                       <Text dimColor>{`${pad}   `}</Text>
-                      {bar(gauge(node.tokens / win, Math.max(8, inner - 3), { stops: curveStops(win), mark: peak / win }))}
+                      {bar(rowBar(node.kind, node.tokens, win, Math.max(8, inner - 3)))}
                     </Box>
                   </Box>
                 )
@@ -551,7 +609,9 @@ export const register: Register = (on, options) => {
                     <Text bold={node.kind === 'main'} dimColor={!node.isActive}>
                       {fit(node.title, Math.max(6, inner - value.length - 4))}
                     </Text>
-                    <Text dimColor> {value}</Text>
+                    <Text color={isOver ? RED : undefined} bold={isOver} dimColor={!isOver}>
+                      {` ${value}`}
+                    </Text>
                   </Box>
                   {node.task && (
                     <Box flexDirection="row">
@@ -561,11 +621,13 @@ export const register: Register = (on, options) => {
                   )}
                   <Box flexDirection="row">
                     <Text dimColor>{pad}</Text>
-                    <Text dimColor>{fit(`   ${modelLabel(node.model)} · esforço ${effortLabel(node.effort)}`, inner)}</Text>
+                    <Text dimColor>
+                      {fit(`   ${modelLabel(node.model)} · esforço ${effortLabel(node.effort)}${node.output ? ` · ↑${fmtTokens(node.output)} gerados` : ''}`, inner)}
+                    </Text>
                   </Box>
                   <Box flexDirection="row">
                     <Text dimColor>{`${pad}   `}</Text>
-                    {bar(gauge(node.tokens / win, Math.max(8, inner - 3), { stops: curveStops(win), mark: peak / win }))}
+                    {bar(rowBar(node.kind, node.tokens, win, Math.max(8, inner - 3)))}
                   </Box>
                 </Box>
               )
@@ -587,16 +649,23 @@ export const register: Register = (on, options) => {
                     const st = row.status === 'running' ? 'completed' : row.status
                     const indent = depth > 0 ? `${'  '.repeat(depth - 1)}└ ` : ''
                     const pct = percentOf(row.tokens, row.window ?? 200_000)
-                    const meta = `${modelLabel(row.model)} · ${fmtTokens(row.tokens)}${pct !== undefined ? ` ${pct}%` : ''} · ${fmtDuration(row.durationMs)}`
+                    const tok = `${fmtTokens(row.tokens)}${pct !== undefined ? ` ${pct}%` : ''}`
+                    const tail = `${out(row.output)} · ${fmtDuration(row.durationMs)}`
+                    const lead = ` ${modelLabel(row.model)} · `
+                    const over = isOverLimit(row.tokens, limit)
                     const name = row.description ? `${row.type} · ${row.description}` : row.type
-                    const room = Math.max(6, W - indent.length - meta.length - 4)
+                    const room = Math.max(6, W - indent.length - (lead + tok + tail).length - 3)
                     return (
                       <Box flexDirection="column">
                         <Box flexDirection="row">
                           <Text dimColor>{indent}</Text>
                           <Text color={STATUS_HEX[st]}>{`${STATUS_MARK[st]} `}</Text>
                           <Text>{fit(name, room)}</Text>
-                          <Text dimColor> {meta}</Text>
+                          <Text dimColor>{lead}</Text>
+                          <Text color={over ? RED : undefined} bold={over} dimColor={!over}>
+                            {tok}
+                          </Text>
+                          <Text dimColor>{tail}</Text>
                         </Box>
                         {row.report && <Text dimColor>{fit(`${' '.repeat(indent.length + 2)}“${row.report}”`, W)}</Text>}
                       </Box>

@@ -1,4 +1,5 @@
-import type { AgentStatus, HistoryRow, RankRow, Snapshot, SubagentRow, Tracking, TreeNode } from '../types'
+import type { AgentStatus, HistoryRow, RankRow, Snapshot, SubagentRow, Summary, Tracking, TreeNode } from '../types'
+import { fmtTokens, isOverLimit } from './zones'
 
 const ACTIVE = new Set(['running', 'pending', 'waiting'])
 /** A workflow agent counts as running while its last step is this recent. */
@@ -93,6 +94,7 @@ export function historyRow(id: string, batchId: number, s: Snapshot, t: Tracking
     tokens: a?.tokens || loop?.tokens || 0,
     window: a?.window ?? windowFor(a?.model ?? seen?.model ?? loop?.model, knownWindows(s, t)),
     total: a?.totalTokens || loop?.total,
+    output: a?.outputTokens || loop?.output || undefined,
     costUsd: a?.costUsd,
     report: t.ends?.[id]?.text || undefined,
     at: now,
@@ -158,6 +160,7 @@ export function buildTree(s: Snapshot, t: Tracking, now: number, keepMs = 0): Bu
     title: 'orquestrador',
     task: t.lastPrompt,
     total: mainLoop?.total,
+    output: mainLoop?.output,
     costUsd:
       s.costUsd !== undefined
         ? Math.max(0, s.costUsd - s.agents.reduce((n, a) => n + (a.costUsd ?? 0), 0))
@@ -200,6 +203,7 @@ export function buildTree(s: Snapshot, t: Tracking, now: number, keepMs = 0): Bu
       title: h.type,
       task: h.description || undefined,
       total: h.total,
+      output: h.output,
       costUsd: h.costUsd,
       model: h.model,
       effort: h.effort,
@@ -288,6 +292,43 @@ export function countsLine(c: Record<AgentStatus, number>): string {
   if (c.failed) parts.push(`${c.failed} ${c.failed === 1 ? 'falhou' : 'falharam'}`)
   if (c.stopped) parts.push(`${c.stopped} ${c.stopped === 1 ? 'parado' : 'parados'}`)
   return parts.join(' · ')
+}
+
+/**
+ * The RESUMO numbers: every agent of the session (the live tree plus RECENTES),
+ * their summed context and output, and how many reached the subagent limit.
+ */
+export function summaryOf(root: TreeNode, recent: HistoryRow[], limit: number): Summary {
+  const seen = new Set<string>()
+  const sum: Summary = { agents: 0, running: 0, windows: 0, generated: 0, over: 0, limit, orchestrator: root.tokens }
+  const add = (id: string, tokens: number, output: number | undefined, isRunning: boolean) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    sum.agents++
+    if (isRunning) sum.running++
+    sum.windows += tokens
+    sum.generated += output ?? 0
+    if (isOverLimit(tokens, limit)) sum.over++
+  }
+  for (const { node: n } of flatten(root)) if (n.kind === 'agent') add(n.id, n.tokens, n.output, n.status === 'running')
+  for (const h of recent) add(h.id, h.tokens, h.output, false)
+  return sum
+}
+
+/** "12 agentes · 1.4M tokens · orquestrador 386K". */
+export function summaryHeadline(s: Summary): string {
+  return `${s.agents} ${s.agents === 1 ? 'agente' : 'agentes'} · ${fmtTokens(s.windows)} tokens · orquestrador ${fmtTokens(s.orchestrator)}`
+}
+
+/** The five RESUMO tiles: value and label. */
+export function summaryTiles(s: Summary): { value: string; label: string; alarm?: boolean }[] {
+  return [
+    { value: String(s.agents), label: s.agents === 1 ? 'agente' : 'agentes' },
+    { value: String(s.running), label: 'rodando' },
+    { value: fmtTokens(s.windows), label: 'Σ janelas' },
+    { value: fmtTokens(s.generated), label: 'Σ gerados' },
+    { value: String(s.over), label: `passaram de ${fmtTokens(s.limit)}`, alarm: s.over > 0 },
+  ]
 }
 
 /** RECENTES rows grouped by batch, newest batch first, children under their parent. */

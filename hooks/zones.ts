@@ -41,6 +41,37 @@ export function zoneOf(tokens: number | undefined, window: number | undefined): 
   return 'warming'
 }
 
+// Subagents follow another rule: less context is better. Green below the
+// limit (setting `limiteSubagente`, default 300K), amber from 80% of it,
+// red at or over it. No "Aquecendo": a small subagent is the goal.
+export const AGENT_RULES = {
+  defaultLimit: 300_000,
+  /** Share of the limit where amber starts. */
+  nearShare: 0.8,
+} as const
+
+/** The subagent limit in tokens from the setting (thousands of tokens). */
+export function agentLimitFrom(setting: unknown): number {
+  const k = Number(setting)
+  return Number.isFinite(k) && k > 0 ? Math.round(k * 1000) : AGENT_RULES.defaultLimit
+}
+
+export function agentZone(tokens: number | undefined, limit: number): Zone {
+  if (tokens === undefined) return 'good'
+  if (tokens >= limit) return 'dumb'
+  if (tokens >= limit * AGENT_RULES.nearShare) return 'stretch'
+  return 'good'
+}
+
+export function isOverLimit(tokens: number | undefined, limit: number): boolean {
+  return (tokens ?? 0) >= limit
+}
+
+/** The zone of a tree row: the orchestrator's curve, or the subagent rule. */
+export function nodeZone(kind: string, tokens: number, window: number, limit: number): Zone {
+  return kind === 'main' ? zoneOf(tokens, window) : agentZone(tokens, limit)
+}
+
 /** One short line on where the context stands on the curve. */
 export function whereLine(tokens: number, window: number): string {
   const m = marksFor(window)

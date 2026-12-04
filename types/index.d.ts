@@ -45,6 +45,8 @@ export type LoopStat = {
   tokens: number
   /** Tokens processed by all its steps since the mod loaded: input, cache and output. */
   total?: number
+  /** Output tokens of all its steps since the mod loaded: the work it produced. */
+  output?: number
   at: number
 }
 
@@ -91,6 +93,8 @@ export type HistoryRow = {
   window?: number
   /** Tokens processed in all, for the ranking. */
   total?: number
+  /** Output tokens it generated. */
+  output?: number
   /** Estimated cost, where the engine kept one. */
   costUsd?: number
   /** First ~80 characters of its final report. */
@@ -129,6 +133,8 @@ export type TreeNode = {
   compact?: boolean
   /** Tokens processed in all, for the ranking. */
   total?: number
+  /** Output tokens it generated. */
+  output?: number
   /** Estimated cost, where the engine keeps one for it. */
   costUsd?: number
   status?: AgentStatus
@@ -143,6 +149,22 @@ export type TreeNode = {
 
 /** View toggles of the pane. `tick` only forces a redraw for countdowns. */
 export type View = { recentOpen: boolean; tick: number }
+
+/** The RESUMO block: the whole session's agents (live and RECENTES). */
+export type Summary = {
+  agents: number
+  running: number
+  /** Sum of each agent's context (its window use). */
+  windows: number
+  /** Sum of each agent's output tokens. */
+  generated: number
+  /** Agents at or over the subagent limit. */
+  over: number
+  /** The subagent limit in tokens. */
+  limit: number
+  /** The orchestrator's context now. */
+  orchestrator: number
+}
 
 export type RankRow = { id: string; name: string; model?: string; total: number; costUsd?: number; isActive: boolean }
 

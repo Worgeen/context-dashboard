@@ -1,6 +1,6 @@
 {
   "name": "context-dashboard",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Context dashboard: SVG gauges for context fill and the 400K sweet spot, what fills it, subagents' context, rate limits and cost estimate",
   "license": "MIT",
   "types": "./types/index.d.ts",
@@ -10,6 +10,13 @@
       "title": "Manter concluídos (segundos)",
       "description": "Segundos que um subagente concluído fica na seção ao vivo antes de ir para RECENTES, com contagem regressiva. 0 = esperar o próximo lote.",
       "default": 0,
+      "required": false
+    },
+    "limiteSubagente": {
+      "type": "number",
+      "title": "Limite do subagente (mil tokens)",
+      "description": "Contexto máximo bom para um subagente, em milhares de tokens. Verde abaixo de 80% dele, âmbar perto, vermelho ao passar (alarme no RESUMO). O orquestrador segue a curva de 400K. Padrão 300 = 300K.",
+      "default": 300,
       "required": false
     }
   }

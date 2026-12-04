@@ -1,6 +1,19 @@
-import type { Group, HistoryRow, RankRow, Snapshot, TreeNode } from '../types'
-import { STATUS_HEX, STATUS_MARK, countsLine, fmtDuration, recentGroups, statusCounts } from './tree'
-import { GROUPS, effortLabel, fmtTokens, limitName, marksFor, modelLabel, percentOf, shorten, zoneOf } from './zones'
+import type { Group, HistoryRow, RankRow, Snapshot, Summary, TreeNode } from '../types'
+import { STATUS_HEX, STATUS_MARK, countsLine, fmtDuration, recentGroups, statusCounts, summaryHeadline, summaryTiles } from './tree'
+import {
+  AGENT_RULES,
+  GROUPS,
+  effortLabel,
+  fmtTokens,
+  isOverLimit,
+  limitName,
+  marksFor,
+  modelLabel,
+  nodeZone,
+  percentOf,
+  shorten,
+  zoneOf,
+} from './zones'
 
 // Raw colors: an SVG does not know the person's theme. Text and track colors
 // follow light or dark mode through the CSS media query in the style block.
@@ -64,8 +77,78 @@ function curveStops(window: number): string {
   )
 }
 
+/** A subagent bar's stops: green to 80% of the limit, amber at the limit, red after. */
+function agentStops(window: number, limit: number): string {
+  const at = (t: number) => `${(Math.max(0, Math.min(1, t / window)) * 100).toFixed(1)}%`
+  return (
+    `<stop offset="0%" stop-color="#22C55E"/>` +
+    `<stop offset="${at(limit * AGENT_RULES.nearShare)}" stop-color="#22C55E"/>` +
+    `<stop offset="${at(limit)}" stop-color="#F59E0B"/>` +
+    `<stop offset="${at(limit * 1.1)}" stop-color="#EF4444"/>` +
+    `<stop offset="100%" stop-color="#EF4444"/>`
+  )
+}
+
+const RED = '#EF4444'
+
+/** What the tree drawing needs: the subagent limit and the bar gradients it used. */
+type DrawCtx = { limit: number; grads: Map<string, string> }
+
+/** The gradient id for a row's bar: the orchestrator's curve, or a subagent one per window. */
+function barGradient(ctx: DrawCtx, n: TreeNode, win: number): string {
+  if (n.kind === 'main') return 'curvebb'
+  const id = `ag-${win}`
+  if (!ctx.grads.has(id)) {
+    ctx.grads.set(id, `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="0">${agentStops(win, ctx.limit)}</linearGradient>`)
+  }
+  return id
+}
+
+/** Where the mark on a row's bar goes, in tokens: the 400K peak for the orchestrator, the limit for a subagent. */
+function barMark(n: TreeNode, win: number, limit: number): number {
+  return n.kind === 'main' ? marksFor(win).peak : limit
+}
+
+/** RESUMO: the headline and five tiles. Returns the y under it. */
+function summaryBlock(parts: string[], sum: Summary, inner: number, y: number): number {
+  y += 26
+  parts.push(`<text class="label" x="${PAD}" y="${y}" font-size="11" font-weight="600" letter-spacing="0.6">RESUMO</text>`)
+  y += 18
+  parts.push(`<text class="body" x="${PAD}" y="${y}" font-size="12.5" font-weight="500">${esc(summaryHeadline(sum))}</text>`)
+  const tiles = summaryTiles(sum)
+  const cols = inner >= 500 ? 5 : 3
+  const gap = 6
+  const tw = (inner - gap * (cols - 1)) / cols
+  const th = 44
+  y += 10
+  tiles.forEach((t, i) => {
+    const tx = PAD + (i % cols) * (tw + gap)
+    const ty = y + Math.floor(i / cols) * (th + gap)
+    const box = t.alarm
+      ? `<rect x="${tx}" y="${ty}" width="${tw}" height="${th}" rx="8" fill="${RED}" fill-opacity="0.12" stroke="${RED}" stroke-opacity="0.5"/>`
+      : `<rect class="card" x="${tx}" y="${ty}" width="${tw}" height="${th}" rx="8"/>`
+    const valueFill = t.alarm ? `fill="${RED}"` : 'class="strong"'
+    const labelFill = t.alarm ? `fill="${RED}"` : 'class="muted"'
+    parts.push(
+      box +
+        `<text ${valueFill} x="${tx + 9}" y="${ty + 20}" font-size="16" font-weight="650" font-variant-numeric="tabular-nums">${esc(t.value)}</text>` +
+        `<text ${labelFill} x="${tx + 9}" y="${ty + 35}" font-size="10">${esc(shorten(t.label, Math.floor((tw - 14) / 5.4)))}</text>`,
+    )
+  })
+  const rows = Math.ceil(tiles.length / cols)
+  return y + rows * th + (rows - 1) * gap - 6
+}
+
 /** The whole panel as one SVG document, `width` CSS pixels wide. */
-export function panelSvg(s: Snapshot, width: number, tree: TreeNode | null = null, ranking: RankRow[] = []): { source: string; height: number; alt: string } {
+export function panelSvg(
+  s: Snapshot,
+  width: number,
+  tree: TreeNode | null = null,
+  ranking: RankRow[] = [],
+  limit: number = AGENT_RULES.defaultLimit,
+  summary: Summary | null = null,
+): { source: string; height: number; alt: string } {
+  const ctx: DrawCtx = { limit, grads: new Map() }
   const main = s.main
   const W = Math.round(width)
   const inner = W - PAD * 2
@@ -203,11 +286,14 @@ export function panelSvg(s: Snapshot, width: number, tree: TreeNode | null = nul
     y += 4
   }
 
+  // RESUMO: the session's agents in one line and five tiles.
+  if (summary && summary.agents > 0) y = summaryBlock(parts, summary, inner, y)
+
   // Context tree: orchestrator, subagents (nested) and workflow groups.
   if (tree && tree.children.length > 0) {
     y += 26
     parts.push(`<text class="label" x="${PAD}" y="${y}" font-size="11" font-weight="600" letter-spacing="0.6">SUBAGENTES · ${esc(countsLine(statusCounts(tree)))}</text>`)
-    y = drawNode(parts, tree, PAD, inner, y + 10) - 4
+    y = drawNode(parts, ctx, tree, PAD, inner, y + 10) - 4
     if (main.subagentTokens > 0) {
       y += 20
       parts.push(`<text class="muted" x="${PAD}" y="${y}" font-size="11.5">Resultados dos subagentes no contexto principal: ${fmtTokens(main.subagentTokens)}</text>`)
@@ -218,7 +304,8 @@ export function panelSvg(s: Snapshot, width: number, tree: TreeNode | null = nul
   const defs =
     `<linearGradient id="curve" x1="${PAD}" y1="0" x2="${PAD + inner}" y2="0" gradientUnits="userSpaceOnUse">${curveStops(window)}</linearGradient>` +
     `<linearGradient id="curvebb" x1="0" y1="0" x2="1" y2="0">${curveStops(window)}</linearGradient>` +
-    `<linearGradient id="limit" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22C55E"/><stop offset="60%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient>`
+    `<linearGradient id="limit" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22C55E"/><stop offset="60%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient>` +
+    [...ctx.grads.values()].join('')
 
   return {
     height,
@@ -261,28 +348,37 @@ const COMPACT_H = 54
 const cardH = (n: TreeNode) => (n.compact ? COMPACT_H : CARD_H + (n.task ? TASK_H : 0))
 
 /** A finished agent, or one past the full-card budget: one line and a thin bar. */
-function compactCard(parts: string[], n: TreeNode, x: number, w: number, y: number): void {
+function compactCard(parts: string[], ctx: DrawCtx, n: TreeNode, x: number, w: number, y: number): void {
   const win = n.window ?? 200_000
-  const color = ZONE_HEX[zoneOf(n.tokens, win)]
+  const color = ZONE_HEX[nodeZone(n.kind, n.tokens, win, ctx.limit)]
   const pct = percentOf(n.tokens, win)
-  const right = `${modelLabel(n.model)} ${effortLabel(n.effort)} · ${fmtTokens(n.tokens)}${pct !== undefined ? ` ${pct}%` : ''}${tailOf(n)}`
+  const isOver = n.kind === 'agent' && isOverLimit(n.tokens, ctx.limit)
+  // Tokens first (red when over the limit), then output, model and time.
+  const lead = `${fmtTokens(n.tokens)}${pct !== undefined ? ` ${pct}%` : ''}`
+  const rest = `${outOf(n)} · ${modelLabel(n.model)} ${effortLabel(n.effort)}${tailOf(n)}`
+  const leadSvg = isOver ? `<tspan fill="${RED}" font-weight="700">${esc(lead)}</tspan>` : esc(lead)
   const name = n.task ? `${n.title} · ${n.task}` : n.title
   const room = Math.max(8, Math.floor((w - 36) / 6.6))
   const dim = n.isActive ? '' : ' opacity="0.6"'
   const bx = x + 26
   const bw = w - 36
-  const peak = marksFor(win).peak
-  const px = bx + Math.min(1, peak / win) * bw
+  const mark = barMark(n, win, ctx.limit)
+  const px = bx + Math.min(1, mark / win) * bw
   parts.push(
     `<g${dim}>` +
       `<rect class="card" x="${x}" y="${y}" width="${w}" height="${COMPACT_H}" rx="9"/>` +
       markSvg(n, x + 14, y + 15, color) +
       `<text class="body" x="${bx}" y="${y + 19}" font-size="12" font-weight="500">${esc(shorten(name, room))}</text>` +
-      `<text class="muted" x="${bx}" y="${y + 34}" font-size="11" font-variant-numeric="tabular-nums">${esc(shorten(right, Math.floor(bw / 5.8)))}</text>` +
-      gaugeBar(bx, y + 42, bw, 4, n.tokens / win, 'curvebb') +
-      `<line x1="${px}" y1="${y + 39}" x2="${px}" y2="${y + 49}" class="peak" stroke-width="1.2" stroke-linecap="round"/>` +
+      `<text class="muted" x="${bx}" y="${y + 34}" font-size="11" font-variant-numeric="tabular-nums">${leadSvg}${esc(shorten(rest, Math.max(4, Math.floor(bw / 5.8) - lead.length)))}</text>` +
+      gaugeBar(bx, y + 42, bw, 4, n.tokens / win, barGradient(ctx, n, win)) +
+      (mark > win ? '' : `<line x1="${px}" y1="${y + 39}" x2="${px}" y2="${y + 49}" class="peak" stroke-width="1.2" stroke-linecap="round"/>`) +
       `</g>`,
   )
+}
+
+/** " · ↑10.7K" for the output an agent generated; empty when unknown. */
+function outOf(n: { output?: number }): string {
+  return n.output ? ` · ↑${fmtTokens(n.output)}` : ''
 }
 
 /** The mark before an agent: a dot in its zone color while running, then ✓ ✗ ■. */
@@ -301,11 +397,13 @@ function tailOf(n: TreeNode): string {
 const ICON: Record<TreeNode['kind'], string> = { main: '◆', agent: '●', workflow: '≡' }
 
 /** One card: icon, title, tokens on the right, model line, bar with the peak mark. */
-function card(parts: string[], n: TreeNode, x: number, w: number, y: number): void {
+function card(parts: string[], ctx: DrawCtx, n: TreeNode, x: number, w: number, y: number): void {
   const win = n.window ?? 200_000
-  const zone = zoneOf(n.tokens, win)
+  const zone = nodeZone(n.kind, n.tokens, win, ctx.limit)
   const color = ZONE_HEX[zone]
   const pct = percentOf(n.tokens, win)
+  const isOver = n.kind === 'agent' && isOverLimit(n.tokens, ctx.limit)
+  const rightFill = isOver ? `fill="${RED}" font-weight="700"` : 'class="muted"'
   const right = `${fmtTokens(n.tokens)} / ${fmtTokens(win)}${pct !== undefined ? ` · ${pct}%` : ''}`
   const titleRoom = Math.max(8, Math.floor((w - 40 - right.length * 6.6) / 6.8))
   const dim = n.isActive ? '' : ' opacity="0.55"'
@@ -316,27 +414,29 @@ function card(parts: string[], n: TreeNode, x: number, w: number, y: number): vo
       `<rect class="icon" x="${x + 9}" y="${y + 9}" width="18" height="18" rx="5"/>` +
       `<text x="${x + 18}" y="${y + 22}" font-size="10" text-anchor="middle" fill="${color}">${ICON[n.kind]}</text>` +
       `<text class="strong" x="${x + 34}" y="${y + 22}" font-size="12.5" font-weight="600">${esc(shorten(n.title, titleRoom))}</text>` +
-      `<text class="muted" x="${x + w - 10}" y="${y + 22}" font-size="11.5" text-anchor="end" font-variant-numeric="tabular-nums">${right}</text>` +
+      `<text ${rightFill} x="${x + w - 10}" y="${y + 22}" font-size="11.5" text-anchor="end" font-variant-numeric="tabular-nums">${right}</text>` +
       (n.task
         ? `<text class="body" x="${x + 10}" y="${y + 42}" font-size="13" font-weight="500">${esc(shorten(n.task, Math.max(10, Math.floor((w - 20) / 7))))}</text>`
         : '') +
-      `<text class="muted" x="${x + (n.task ? 10 : 34)}" y="${y + 38 + t}" font-size="10.5">${esc(`${modelLabel(n.model)} · esforço ${effortLabel(n.effort)}`)}</text>`,
+      `<text class="muted" x="${x + (n.task ? 10 : 34)}" y="${y + 38 + t}" font-size="10.5">${esc(`${modelLabel(n.model)} · esforço ${effortLabel(n.effort)}${n.output ? ` · ↑${fmtTokens(n.output)} gerados` : ''}`)}</text>`,
   )
   const bx = x + 10
   const bw = w - 20
   const by = y + 47 + t
-  const peak = marksFor(win).peak
-  const px = bx + Math.min(1, peak / win) * bw
-  parts.push(gaugeBar(bx, by, bw, 6, n.tokens / win, 'curvebb'))
+  const mark = barMark(n, win, ctx.limit)
+  const px = bx + Math.min(1, mark / win) * bw
+  parts.push(gaugeBar(bx, by, bw, 6, n.tokens / win, barGradient(ctx, n, win)))
   parts.push(
-    `<line x1="${px}" y1="${by - 3}" x2="${px}" y2="${by + 9}" class="peak" stroke-width="1.5" stroke-linecap="round"/>` +
-      `<text class="muted" x="${px}" y="${by + 19}" font-size="9" text-anchor="middle">${fmtTokens(peak)}</text>` +
+    (mark > win
+      ? ''
+      : `<line x1="${px}" y1="${by - 3}" x2="${px}" y2="${by + 9}" class="peak" stroke-width="1.5" stroke-linecap="round"/>` +
+        `<text class="muted" x="${px}" y="${by + 19}" font-size="9" text-anchor="middle">${fmtTokens(mark)}</text>`) +
       `</g>`,
   )
 }
 
 /** Draws a node and its children; returns the y under the last one. */
-function drawNode(parts: string[], n: TreeNode, x: number, w: number, y: number): number {
+function drawNode(parts: string[], ctx: DrawCtx, n: TreeNode, x: number, w: number, y: number): number {
   if (n.kind === 'workflow') {
     const slot = parts.length
     parts.push('')
@@ -345,18 +445,18 @@ function drawNode(parts: string[], n: TreeNode, x: number, w: number, y: number)
         `<text x="${x + 24}" y="${y + 19}" font-size="12" font-weight="600" fill="#5B8DEF">workflow · ${esc(shorten(n.title, Math.floor((w - 40) / 7)))}</text>`,
     )
     let cy = y + 30
-    for (const c of n.children) cy = drawNode(parts, c, x + 10, w - 20, cy) + GAP
+    for (const c of n.children) cy = drawNode(parts, ctx, c, x + 10, w - 20, cy) + GAP
     const bottom = Math.max(cy, y + 36)
     parts[slot] = `<rect class="group" x="${x}" y="${y}" width="${w}" height="${bottom - y}" rx="12"/>`
     return bottom
   }
-  if (n.compact) compactCard(parts, n, x, w, y)
-  else card(parts, n, x, w, y)
+  if (n.compact) compactCard(parts, ctx, n, x, w, y)
+  else card(parts, ctx, n, x, w, y)
   let cy = y + cardH(n) + GAP
   const stubs: number[] = []
   for (const c of n.children) {
     stubs.push(cy + (c.kind === 'workflow' ? 18 : 18))
-    cy = drawNode(parts, c, x + INDENT, w - INDENT, cy) + GAP
+    cy = drawNode(parts, ctx, c, x + INDENT, w - INDENT, cy) + GAP
   }
   if (stubs.length > 0) {
     const lx = x + 9
@@ -369,7 +469,7 @@ function drawNode(parts: string[], n: TreeNode, x: number, w: number, y: number)
 }
 
 /** RECENTES: finished agents by batch, newest first, children under their parent. */
-export function recentSvg(rows: HistoryRow[], width: number): { source: string; height: number; alt: string } {
+export function recentSvg(rows: HistoryRow[], width: number, limit: number = AGENT_RULES.defaultLimit): { source: string; height: number; alt: string } {
   const W = Math.round(width)
   const inner = W - PAD * 2
   const parts: string[] = []
@@ -382,14 +482,18 @@ export function recentSvg(rows: HistoryRow[], width: number): { source: string; 
       const st = row.status === 'running' ? 'completed' : row.status
       const x = PAD + depth * 16
       const pct = percentOf(row.tokens, row.window ?? 200_000)
-      const right = `${modelLabel(row.model)} · ${fmtTokens(row.tokens)}${pct !== undefined ? ` ${pct}%` : ''} · ${fmtDuration(row.durationMs)}`
+      const lead = `${modelLabel(row.model)} · `
+      const tok = `${fmtTokens(row.tokens)}${pct !== undefined ? ` ${pct}%` : ''}`
+      const tail = `${outOf(row)} · ${fmtDuration(row.durationMs)}`
+      const right = lead + tok + tail
+      const tokSvg = isOverLimit(row.tokens, limit) ? `<tspan fill="${RED}" font-weight="700">${esc(tok)}</tspan>` : esc(tok)
       const name = row.description ? `${row.type} · ${row.description}` : row.type
       const room = Math.max(8, Math.floor((inner - (x - PAD) - 18 - right.length * 6.2) / 6.6))
       if (depth > 0) parts.push(`<path class="conn" d="M${x - 10} ${y - 14} V${y - 4} H${x - 3}" stroke-width="1.2"/>`)
       parts.push(
         `<text x="${x + 5}" y="${y}" font-size="11.5" font-weight="700" text-anchor="middle" fill="${STATUS_HEX[st]}">${STATUS_MARK[st]}</text>` +
           `<text class="body" x="${x + 16}" y="${y}" font-size="12">${esc(shorten(name, room))}</text>` +
-          `<text class="muted" x="${W - PAD}" y="${y}" font-size="11" text-anchor="end" font-variant-numeric="tabular-nums">${esc(right)}</text>`,
+          `<text class="muted" x="${W - PAD}" y="${y}" font-size="11" text-anchor="end" font-variant-numeric="tabular-nums">${esc(lead)}${tokSvg}${esc(tail)}</text>`,
       )
       if (row.report) {
         y += 15
