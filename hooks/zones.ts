@@ -10,13 +10,15 @@ export const RULES = {
   sweetFrom: 360_000,
   sweetTo: 420_000,
   stretchTo: 450_000,
+  /** The peak of the curve, marked on subagent bars. */
+  peak: 400_000,
 } as const
 
 function scaled(tokens: number, window: number): number {
   return Math.round((tokens * Math.min(window, RULES.referenceWindow)) / RULES.referenceWindow)
 }
 
-export type Marks = { goodFrom: number; sweetFrom: number; sweetTo: number; stretchTo: number }
+export type Marks = { goodFrom: number; sweetFrom: number; sweetTo: number; stretchTo: number; peak: number }
 
 /** The zone limits in tokens for a window. */
 export function marksFor(window: number): Marks {
@@ -25,6 +27,7 @@ export function marksFor(window: number): Marks {
     sweetFrom: scaled(RULES.sweetFrom, window),
     sweetTo: scaled(RULES.sweetTo, window),
     stretchTo: scaled(RULES.stretchTo, window),
+    peak: scaled(RULES.peak, window),
   }
 }
 
@@ -46,6 +49,22 @@ export function whereLine(tokens: number, window: number): string {
   if (tokens < m.sweetTo) return `No ponto ideal · faltam ${fmtTokens(m.stretchTo - tokens)} até ${fmtTokens(m.stretchTo)}`
   if (tokens < m.stretchTo) return `Passou do pico · faltam ${fmtTokens(m.stretchTo - tokens)} · planeje um /compact`
   return `${fmtTokens(tokens - m.stretchTo)} além de ${fmtTokens(m.stretchTo)} · /compact ou nova sessão`
+}
+
+/** `claude-opus-5-5` → `Opus 5.5`; another id as it is. */
+export function modelLabel(id: string | undefined): string {
+  if (!id) return 'herdado'
+  const m = /claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?(?:-\d{6,})?/.exec(id)
+  if (!m || !m[1] || !m[2]) return id
+  const name = m[1].charAt(0).toUpperCase() + m[1].slice(1)
+  return m[3] ? `${name} ${m[2]}.${m[3]}` : `${name} ${m[2]}`
+}
+
+const EFFORT_PT: Record<string, string> = { low: 'baixo', medium: 'médio', high: 'alto', xhigh: 'extra alto', max: 'máximo' }
+
+export function effortLabel(effort: string | undefined): string {
+  if (!effort) return 'da sessão'
+  return EFFORT_PT[effort] ?? effort
 }
 
 export function percentOf(tokens: number, window: number | undefined): number | undefined {

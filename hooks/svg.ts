@@ -1,5 +1,6 @@
-import type { Group, Snapshot } from '../types'
-import { GROUPS, fmtTokens, limitName, marksFor, percentOf, shorten, zoneOf } from './zones'
+import type { Group, HistoryRow, RankRow, Snapshot, TreeNode } from '../types'
+import { STATUS_HEX, STATUS_MARK, countsLine, fmtDuration, recentGroups, statusCounts } from './tree'
+import { GROUPS, effortLabel, fmtTokens, limitName, marksFor, modelLabel, percentOf, shorten, zoneOf } from './zones'
 
 // Raw colors: an SVG does not know the person's theme. Text and track colors
 // follow light or dark mode through the CSS media query in the style block.
@@ -12,7 +13,7 @@ export const GROUP_HEX: Record<Group, string> = {
   messages: '#E8875B',
 }
 
-const ZONE_HEX = {
+export const ZONE_HEX = {
   warming: '#5B8DEF',
   good: '#22C55E',
   sweet: '#16A34A',
@@ -20,7 +21,7 @@ const ZONE_HEX = {
   dumb: '#EF4444',
 } as const
 
-const ZONE_LABEL = {
+export const ZONE_LABEL = {
   warming: 'Aquecendo',
   good: 'Bom',
   sweet: 'Ponto ideal',
@@ -64,7 +65,7 @@ function curveStops(window: number): string {
 }
 
 /** The whole panel as one SVG document, `width` CSS pixels wide. */
-export function panelSvg(s: Snapshot, width: number): { source: string; height: number; alt: string } {
+export function panelSvg(s: Snapshot, width: number, tree: TreeNode | null = null, ranking: RankRow[] = []): { source: string; height: number; alt: string } {
   const main = s.main
   const W = Math.round(width)
   const inner = W - PAD * 2
@@ -153,30 +154,6 @@ export function panelSvg(s: Snapshot, width: number): { source: string; height: 
     y += 14 + Math.ceil(main.groups.length / 2) * 18 - 4
   }
 
-  // Subagents: each with its own context bar.
-  const agents = s.agents.filter(a => a.tokens > 0 || a.status === 'running' || a.status === 'pending')
-  if (agents.length > 0) {
-    y += 24
-    const running = agents.filter(a => a.status === 'running' || a.status === 'pending' || a.status === 'waiting').length
-    parts.push(`<text class="label" x="${PAD}" y="${y}" font-size="11" font-weight="600" letter-spacing="0.6">SUBAGENTES · ${running} RODANDO</text>`)
-    for (const a of agents) {
-      y += 20
-      const pct = percentOf(a.tokens, a.window)
-      const az = zoneOf(a.tokens, a.window)
-      parts.push(
-        `<circle cx="${PAD + 4}" cy="${y - 4}" r="3.5" fill="${ZONE_HEX[az]}"${a.status === 'running' ? '' : ' fill-opacity="0.45"'}/>` +
-          `<text class="body" x="${PAD + 13}" y="${y}" font-size="12">${esc(shorten(`${a.type} · ${a.description}`, Math.max(12, Math.floor(inner / 7) - 10)))}</text>` +
-          `<text class="muted" x="${W - PAD}" y="${y}" font-size="12" text-anchor="end" font-variant-numeric="tabular-nums">${fmtTokens(a.tokens)}${pct !== undefined ? ` · ${pct}%` : ''}</text>`,
-      )
-      y += 7
-      parts.push(gaugeBar(PAD + 13, y, inner - 13, 5, a.window ? a.tokens / a.window : 0, 'curve'))
-    }
-    if (main.subagentTokens > 0) {
-      y += 20
-      parts.push(`<text class="muted" x="${PAD}" y="${y}" font-size="11.5">Resultados deles no contexto principal: ${fmtTokens(main.subagentTokens)}</text>`)
-    }
-  }
-
   // Rate limits and cost.
   if (s.limits.length > 0 || s.costUsd !== undefined) {
     y += 26
@@ -195,9 +172,52 @@ export function panelSvg(s: Snapshot, width: number): { source: string; height: 
     }
   }
 
+  // Ranking: every loop by tokens processed, the most first.
+  if (ranking.length > 1) {
+    y += 26
+    const sum = ranking.reduce((n, r) => n + r.total, 0)
+    const max = ranking[0]?.total ?? 1
+    parts.push(
+      `<text class="label" x="${PAD}" y="${y}" font-size="11" font-weight="600" letter-spacing="0.6">RANKING DE CONSUMO</text>` +
+        `<text class="muted" x="${W - PAD}" y="${y}" font-size="11.5" text-anchor="end">total ${fmtTokens(sum)} tokens</text>`,
+    )
+    ranking.slice(0, 8).forEach((r, i) => {
+      y += 22
+      const value = `${fmtTokens(r.total)}${r.costUsd !== undefined ? ` · ~${r.costUsd.toFixed(2)}` : ''}`
+      const op = r.isActive ? '' : ' opacity="0.6"'
+      parts.push(
+        `<g${op}>` +
+          `<text class="muted" x="${PAD}" y="${y}" font-size="11.5" font-variant-numeric="tabular-nums">${i + 1}</text>` +
+          `<text class="body" x="${PAD + 16}" y="${y}" font-size="12">${esc(shorten(`${r.name} · ${modelLabel(r.model)}`, Math.max(10, Math.floor((inner - 16 - value.length * 6.6) / 6.6))))}</text>` +
+          `<text class="muted" x="${W - PAD}" y="${y}" font-size="11.5" text-anchor="end" font-variant-numeric="tabular-nums">${value}</text>` +
+          `</g>`,
+      )
+      y += 6
+      const bw = inner - 16
+      const fw = Math.max(5, (r.total / max) * bw)
+      parts.push(
+        `<rect class="track" x="${PAD + 16}" y="${y}" width="${bw}" height="5" rx="2.5"/>` +
+          `<rect x="${PAD + 16}" y="${y}" width="${fw}" height="5" rx="2.5" fill="#E8875B"${r.isActive ? '' : ' fill-opacity="0.6"'}/>`,
+      )
+    })
+    y += 4
+  }
+
+  // Context tree: orchestrator, subagents (nested) and workflow groups.
+  if (tree && tree.children.length > 0) {
+    y += 26
+    parts.push(`<text class="label" x="${PAD}" y="${y}" font-size="11" font-weight="600" letter-spacing="0.6">SUBAGENTES · ${esc(countsLine(statusCounts(tree)))}</text>`)
+    y = drawNode(parts, tree, PAD, inner, y + 10) - 4
+    if (main.subagentTokens > 0) {
+      y += 20
+      parts.push(`<text class="muted" x="${PAD}" y="${y}" font-size="11.5">Resultados dos subagentes no contexto principal: ${fmtTokens(main.subagentTokens)}</text>`)
+    }
+  }
+
   const height = y + 10
   const defs =
     `<linearGradient id="curve" x1="${PAD}" y1="0" x2="${PAD + inner}" y2="0" gradientUnits="userSpaceOnUse">${curveStops(window)}</linearGradient>` +
+    `<linearGradient id="curvebb" x1="0" y1="0" x2="1" y2="0">${curveStops(window)}</linearGradient>` +
     `<linearGradient id="limit" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22C55E"/><stop offset="60%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient>`
 
   return {
@@ -207,7 +227,7 @@ export function panelSvg(s: Snapshot, width: number): { source: string; height: 
   }
 }
 
-function where(tokens: number, window: number, compactAt: number | undefined): string {
+export function where(tokens: number, window: number, compactAt: number | undefined): string {
   const m = marksFor(window)
   let text: string
   if (tokens < m.sweetFrom) text = `${fmtTokens(m.sweetFrom - tokens)} até o ponto ideal`
@@ -221,12 +241,163 @@ function wrap(w: number, h: number, defs: string, body: string): string {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="${FONT}">` +
     `<style>` +
-    `.strong{fill:#1F2328}.body{fill:#3B3F46}.muted{fill:#6E7781}.label{fill:#8C959F}.track{fill:#000;fill-opacity:.07}.gap{fill:#fff}` +
-    `@media (prefers-color-scheme: dark){.strong{fill:#F3F4F6}.body{fill:#D1D5DB}.muted{fill:#9CA3AF}.label{fill:#8B949E}.track{fill:#fff;fill-opacity:.09}.gap{fill:#1E1E1E}}` +
+    `.strong{fill:#1F2328}.body{fill:#3B3F46}.muted{fill:#6E7781}.label{fill:#8C959F}.track{fill:#000;fill-opacity:.07}.card{fill:#000;fill-opacity:.025;stroke:#000;stroke-opacity:.09}.group{fill:#000;fill-opacity:.035;stroke:#000;stroke-opacity:.08}.conn{stroke:#000;stroke-opacity:.18;fill:none}.icon{fill:#000;fill-opacity:.06}.peak{stroke:#1F2328;stroke-opacity:.55}.gap{fill:#fff}` +
+    `@media (prefers-color-scheme: dark){.strong{fill:#F3F4F6}.body{fill:#D1D5DB}.muted{fill:#9CA3AF}.label{fill:#8B949E}.track{fill:#fff;fill-opacity:.09}.card{fill:#fff;fill-opacity:.035;stroke:#fff;stroke-opacity:.1}.group{fill:#fff;fill-opacity:.03;stroke:#fff;stroke-opacity:.09}.conn{stroke:#fff;stroke-opacity:.2;fill:none}.icon{fill:#fff;fill-opacity:.08}.peak{stroke:#F3F4F6;stroke-opacity:.6}.gap{fill:#1E1E1E}}` +
     `text{dominant-baseline:auto}` +
     `</style>` +
     `<defs>${defs}</defs>` +
     body +
     `</svg>`
   )
+}
+
+const CARD_H = 70
+const TASK_H = 18
+const GAP = 8
+const INDENT = 18
+
+const COMPACT_H = 40
+
+const cardH = (n: TreeNode) => (n.compact ? COMPACT_H : CARD_H + (n.task ? TASK_H : 0))
+
+/** A finished agent, or one past the full-card budget: one line and a thin bar. */
+function compactCard(parts: string[], n: TreeNode, x: number, w: number, y: number): void {
+  const win = n.window ?? 200_000
+  const color = ZONE_HEX[zoneOf(n.tokens, win)]
+  const pct = percentOf(n.tokens, win)
+  const right = `${modelLabel(n.model)} ${effortLabel(n.effort)} · ${fmtTokens(n.tokens)}${pct !== undefined ? ` ${pct}%` : ''}${tailOf(n)}`
+  const name = n.task ? `${n.title} · ${n.task}` : n.title
+  const room = Math.max(8, Math.floor((w - 34 - right.length * 6.2) / 6.6))
+  const dim = n.isActive ? '' : ' opacity="0.6"'
+  const bx = x + 26
+  const bw = w - 36
+  const peak = marksFor(win).peak
+  const px = bx + Math.min(1, peak / win) * bw
+  parts.push(
+    `<g${dim}>` +
+      `<rect class="card" x="${x}" y="${y}" width="${w}" height="${COMPACT_H}" rx="9"/>` +
+      markSvg(n, x + 14, y + 15, color) +
+      `<text class="body" x="${bx}" y="${y + 19}" font-size="12" font-weight="500">${esc(shorten(name, room))}</text>` +
+      `<text class="muted" x="${x + w - 10}" y="${y + 19}" font-size="11" text-anchor="end" font-variant-numeric="tabular-nums">${esc(right)}</text>` +
+      gaugeBar(bx, y + 28, bw, 4, n.tokens / win, 'curvebb') +
+      `<line x1="${px}" y1="${y + 25}" x2="${px}" y2="${y + 35}" class="peak" stroke-width="1.2" stroke-linecap="round"/>` +
+      `</g>`,
+  )
+}
+
+/** The mark before an agent: a dot in its zone color while running, then ✓ ✗ ■. */
+function markSvg(n: TreeNode, cx: number, cy: number, zoneColor: string): string {
+  const st = n.status ?? 'running'
+  if (n.kind !== 'agent' || st === 'running') return `<circle cx="${cx}" cy="${cy}" r="4" fill="${zoneColor}"/>`
+  return `<text x="${cx}" y="${cy + 4}" font-size="11.5" font-weight="700" text-anchor="middle" fill="${STATUS_HEX[st]}">${STATUS_MARK[st]}</text>`
+}
+
+/** Duration and countdown of a finished agent: " · 12s · some em 40s". */
+function tailOf(n: TreeNode): string {
+  if (n.kind !== 'agent' || n.status === 'running' || n.status === undefined) return ''
+  return ` · ${fmtDuration(n.durationMs)}${n.countdown !== undefined ? ` · some em ${n.countdown}s` : ''}`
+}
+
+const ICON: Record<TreeNode['kind'], string> = { main: '◆', agent: '●', workflow: '≡' }
+
+/** One card: icon, title, tokens on the right, model line, bar with the peak mark. */
+function card(parts: string[], n: TreeNode, x: number, w: number, y: number): void {
+  const win = n.window ?? 200_000
+  const zone = zoneOf(n.tokens, win)
+  const color = ZONE_HEX[zone]
+  const pct = percentOf(n.tokens, win)
+  const right = `${fmtTokens(n.tokens)} / ${fmtTokens(win)}${pct !== undefined ? ` · ${pct}%` : ''}`
+  const titleRoom = Math.max(8, Math.floor((w - 40 - right.length * 6.6) / 6.8))
+  const dim = n.isActive ? '' : ' opacity="0.55"'
+  const t = n.task ? TASK_H : 0
+  parts.push(
+    `<g${dim}>` +
+      `<rect class="card" x="${x}" y="${y}" width="${w}" height="${cardH(n)}" rx="10"/>` +
+      `<rect class="icon" x="${x + 9}" y="${y + 9}" width="18" height="18" rx="5"/>` +
+      `<text x="${x + 18}" y="${y + 22}" font-size="10" text-anchor="middle" fill="${color}">${ICON[n.kind]}</text>` +
+      `<text class="strong" x="${x + 34}" y="${y + 22}" font-size="12.5" font-weight="600">${esc(shorten(n.title, titleRoom))}</text>` +
+      `<text class="muted" x="${x + w - 10}" y="${y + 22}" font-size="11.5" text-anchor="end" font-variant-numeric="tabular-nums">${right}</text>` +
+      (n.task
+        ? `<text class="body" x="${x + 10}" y="${y + 42}" font-size="13" font-weight="500">${esc(shorten(n.task, Math.max(10, Math.floor((w - 20) / 7))))}</text>`
+        : '') +
+      `<text class="muted" x="${x + (n.task ? 10 : 34)}" y="${y + 38 + t}" font-size="10.5">${esc(`${modelLabel(n.model)} · esforço ${effortLabel(n.effort)}`)}</text>`,
+  )
+  const bx = x + 10
+  const bw = w - 20
+  const by = y + 47 + t
+  const peak = marksFor(win).peak
+  const px = bx + Math.min(1, peak / win) * bw
+  parts.push(gaugeBar(bx, by, bw, 6, n.tokens / win, 'curvebb'))
+  parts.push(
+    `<line x1="${px}" y1="${by - 3}" x2="${px}" y2="${by + 9}" class="peak" stroke-width="1.5" stroke-linecap="round"/>` +
+      `<text class="muted" x="${px}" y="${by + 19}" font-size="9" text-anchor="middle">${fmtTokens(peak)}</text>` +
+      `</g>`,
+  )
+}
+
+/** Draws a node and its children; returns the y under the last one. */
+function drawNode(parts: string[], n: TreeNode, x: number, w: number, y: number): number {
+  if (n.kind === 'workflow') {
+    const slot = parts.length
+    parts.push('')
+    parts.push(
+      `<text x="${x + 12}" y="${y + 19}" font-size="11" fill="#5B8DEF">≡</text>` +
+        `<text x="${x + 24}" y="${y + 19}" font-size="12" font-weight="600" fill="#5B8DEF">workflow · ${esc(shorten(n.title, Math.floor((w - 40) / 7)))}</text>`,
+    )
+    let cy = y + 30
+    for (const c of n.children) cy = drawNode(parts, c, x + 10, w - 20, cy) + GAP
+    const bottom = Math.max(cy, y + 36)
+    parts[slot] = `<rect class="group" x="${x}" y="${y}" width="${w}" height="${bottom - y}" rx="12"/>`
+    return bottom
+  }
+  if (n.compact) compactCard(parts, n, x, w, y)
+  else card(parts, n, x, w, y)
+  let cy = y + cardH(n) + GAP
+  const stubs: number[] = []
+  for (const c of n.children) {
+    stubs.push(cy + (c.kind === 'workflow' ? 18 : 18))
+    cy = drawNode(parts, c, x + INDENT, w - INDENT, cy) + GAP
+  }
+  if (stubs.length > 0) {
+    const lx = x + 9
+    const last = stubs[stubs.length - 1] ?? cy
+    const path = [`M${lx} ${y + cardH(n)}`, `V${last - 6}`, `Q${lx} ${last} ${lx + 6} ${last}`, `H${x + INDENT}`]
+    for (const sy of stubs.slice(0, -1)) path.push(`M${lx} ${sy}`, `H${x + INDENT}`)
+    parts.push(`<path class="conn" d="${path.join(' ')}" stroke-width="1.2"/>`)
+  }
+  return cy - GAP
+}
+
+/** RECENTES: finished agents by batch, newest first, children under their parent. */
+export function recentSvg(rows: HistoryRow[], width: number): { source: string; height: number; alt: string } {
+  const W = Math.round(width)
+  const inner = W - PAD * 2
+  const parts: string[] = []
+  let y = 4
+  for (const g of recentGroups(rows)) {
+    y += 16
+    parts.push(`<text class="label" x="${PAD}" y="${y}" font-size="10.5" font-weight="600" letter-spacing="0.5">LOTE #${g.batchId} · ${g.rows.length} ${g.rows.length === 1 ? 'AGENTE' : 'AGENTES'}</text>`)
+    for (const { row, depth } of g.rows) {
+      y += 20
+      const st = row.status === 'running' ? 'completed' : row.status
+      const x = PAD + depth * 16
+      const pct = percentOf(row.tokens, row.window ?? 200_000)
+      const right = `${modelLabel(row.model)} · ${fmtTokens(row.tokens)}${pct !== undefined ? ` ${pct}%` : ''} · ${fmtDuration(row.durationMs)}`
+      const name = row.description ? `${row.type} · ${row.description}` : row.type
+      const room = Math.max(8, Math.floor((inner - (x - PAD) - 18 - right.length * 6.2) / 6.6))
+      if (depth > 0) parts.push(`<path class="conn" d="M${x - 10} ${y - 14} V${y - 4} H${x - 3}" stroke-width="1.2"/>`)
+      parts.push(
+        `<text x="${x + 5}" y="${y}" font-size="11.5" font-weight="700" text-anchor="middle" fill="${STATUS_HEX[st]}">${STATUS_MARK[st]}</text>` +
+          `<text class="body" x="${x + 16}" y="${y}" font-size="12">${esc(shorten(name, room))}</text>` +
+          `<text class="muted" x="${W - PAD}" y="${y}" font-size="11" text-anchor="end" font-variant-numeric="tabular-nums">${esc(right)}</text>`,
+      )
+      if (row.report) {
+        y += 15
+        parts.push(`<text class="muted" x="${x + 16}" y="${y}" font-size="10.5" font-style="italic">${esc(shorten(`“${row.report}”`, Math.floor((inner - (x - PAD) - 16) / 6)))}</text>`)
+      }
+    }
+    y += 6
+  }
+  const height = y + 8
+  return { height, alt: `Recentes: ${rows.length} agentes concluídos`, source: wrap(W, height, '', parts.join('')) }
 }
