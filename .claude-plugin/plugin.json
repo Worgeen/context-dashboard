@@ -1,6 +1,6 @@
 {
   "name": "context-dashboard",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Context dashboard: SVG gauges for context fill and the 400K sweet spot, what fills it, subagents' context, rate limits and cost estimate",
   "license": "MIT",
   "types": "./types/index.d.ts",

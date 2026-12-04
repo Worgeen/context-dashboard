@@ -91,6 +91,8 @@ export type HistoryRow = {
   window?: number
   /** Tokens processed in all, for the ranking. */
   total?: number
+  /** Estimated cost, where the engine kept one. */
+  costUsd?: number
   /** First ~80 characters of its final report. */
   report?: string
   at: number

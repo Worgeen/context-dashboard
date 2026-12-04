@@ -76,7 +76,8 @@ export function historyRow(id: string, batchId: number, s: Snapshot, t: Tracking
   const seen = t.seen?.[id]
   const wf = t.wfAgents[id]
   const loop = t.loops[id]
-  const start = a?.startTime ?? seen?.startTime ?? wf?.at ?? now
+  // Same clock as the end times ($.clock.now); the agent list's startTime is another clock.
+  const start = seen?.startTime ?? wf?.at ?? a?.startTime ?? now
   const status = statusOf(id, t, live, now)
   return {
     id,
@@ -92,6 +93,7 @@ export function historyRow(id: string, batchId: number, s: Snapshot, t: Tracking
     tokens: a?.tokens || loop?.tokens || 0,
     window: a?.window ?? windowFor(a?.model ?? seen?.model ?? loop?.model, knownWindows(s, t)),
     total: a?.totalTokens || loop?.total,
+    costUsd: a?.costUsd,
     report: t.ends?.[id]?.text || undefined,
     at: now,
   }
@@ -198,7 +200,7 @@ export function buildTree(s: Snapshot, t: Tracking, now: number, keepMs = 0): Bu
       title: h.type,
       task: h.description || undefined,
       total: h.total,
-      costUsd: live.get(id)?.costUsd,
+      costUsd: h.costUsd,
       model: h.model,
       effort: h.effort,
       tokens: h.tokens,
@@ -340,6 +342,7 @@ export function rankAll(root: TreeNode, recent: HistoryRow[] = []): RankRow[] {
       name: h.description ? `${h.type} · ${h.description}` : h.type,
       model: h.model,
       total: h.total ?? 0,
+      costUsd: h.costUsd,
       isActive: false,
     })
   }
