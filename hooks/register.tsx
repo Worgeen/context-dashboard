@@ -527,8 +527,11 @@ export const register: Register = (on, options) => {
                       <Text color={mk.color}>
                         {` ${icon} `}
                       </Text>
-                      <Text dimColor={!node.isActive}>{fit(name, Math.max(6, inner - meta.length - 4))}</Text>
-                      <Text dimColor> {meta}</Text>
+                      <Text dimColor={!node.isActive}>{fit(name, Math.max(6, inner - 3))}</Text>
+                    </Box>
+                    <Box flexDirection="row">
+                      <Text dimColor>{pad}</Text>
+                      <Text dimColor>{fit(`   ${meta}`, inner)}</Text>
                     </Box>
                     <Box flexDirection="row">
                       <Text dimColor>{`${pad}   `}</Text>
