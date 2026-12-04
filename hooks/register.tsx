@@ -251,7 +251,8 @@ export const register: Register = (on, options) => {
   // The orchestrator's task: the person's last prompt, first line.
   on('prompt.submit', async ($, e, next) => {
     const first = e.text.split(/\r?\n/).find(line => line.trim().length > 0)?.trim()
-    if (first && !e.isMeta && !first.startsWith('/')) {
+    // Skip commands and engine notices sent as prompts (<task-notification>, <system-reminder>…).
+    if (first && !e.isMeta && !first.startsWith('/') && !first.startsWith('<')) {
       void update($, tracking, t => ({ ...t, lastPrompt: first.slice(0, 160) })).catch(() => undefined)
     }
     return next(e)

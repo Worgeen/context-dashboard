@@ -256,7 +256,7 @@ const TASK_H = 18
 const GAP = 8
 const INDENT = 18
 
-const COMPACT_H = 40
+const COMPACT_H = 54
 
 const cardH = (n: TreeNode) => (n.compact ? COMPACT_H : CARD_H + (n.task ? TASK_H : 0))
 
@@ -267,7 +267,7 @@ function compactCard(parts: string[], n: TreeNode, x: number, w: number, y: numb
   const pct = percentOf(n.tokens, win)
   const right = `${modelLabel(n.model)} ${effortLabel(n.effort)} · ${fmtTokens(n.tokens)}${pct !== undefined ? ` ${pct}%` : ''}${tailOf(n)}`
   const name = n.task ? `${n.title} · ${n.task}` : n.title
-  const room = Math.max(8, Math.floor((w - 34 - right.length * 6.2) / 6.6))
+  const room = Math.max(8, Math.floor((w - 36) / 6.6))
   const dim = n.isActive ? '' : ' opacity="0.6"'
   const bx = x + 26
   const bw = w - 36
@@ -278,9 +278,9 @@ function compactCard(parts: string[], n: TreeNode, x: number, w: number, y: numb
       `<rect class="card" x="${x}" y="${y}" width="${w}" height="${COMPACT_H}" rx="9"/>` +
       markSvg(n, x + 14, y + 15, color) +
       `<text class="body" x="${bx}" y="${y + 19}" font-size="12" font-weight="500">${esc(shorten(name, room))}</text>` +
-      `<text class="muted" x="${x + w - 10}" y="${y + 19}" font-size="11" text-anchor="end" font-variant-numeric="tabular-nums">${esc(right)}</text>` +
-      gaugeBar(bx, y + 28, bw, 4, n.tokens / win, 'curvebb') +
-      `<line x1="${px}" y1="${y + 25}" x2="${px}" y2="${y + 35}" class="peak" stroke-width="1.2" stroke-linecap="round"/>` +
+      `<text class="muted" x="${bx}" y="${y + 34}" font-size="11" font-variant-numeric="tabular-nums">${esc(shorten(right, Math.floor(bw / 5.8)))}</text>` +
+      gaugeBar(bx, y + 42, bw, 4, n.tokens / win, 'curvebb') +
+      `<line x1="${px}" y1="${y + 39}" x2="${px}" y2="${y + 49}" class="peak" stroke-width="1.2" stroke-linecap="round"/>` +
       `</g>`,
   )
 }

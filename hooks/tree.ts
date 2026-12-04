@@ -107,8 +107,20 @@ export function batchRunning(s: Snapshot, t: Tracking, now: number): boolean {
  * Adds a spawned agent to the current batch, or, when nothing of that batch
  * runs, moves the batch to the history and starts a new one with it.
  */
+/** A spawn this soon after the batch's last start or end still joins it ("parallel" calls can start seconds apart). */
+const BATCH_GRACE_MS = 30_000
+
+function lastActivity(t: Tracking): number {
+  let last = t.batch?.startedAt ?? 0
+  for (const id of t.batch?.ids ?? []) {
+    const at = Math.max(t.ends?.[id]?.at ?? 0, t.loops[id]?.at ?? 0, t.seen?.[id]?.startTime ?? 0, t.wfAgents[id]?.at ?? 0)
+    if (at > last) last = at
+  }
+  return last
+}
+
 export function joinBatch(t: Tracking, s: Snapshot, agentId: string, now: number): Tracking {
-  if (t.batch && (t.batch.ids.includes(agentId) || batchRunning(s, t, now))) {
+  if (t.batch && (t.batch.ids.includes(agentId) || batchRunning(s, t, now) || now - lastActivity(t) < BATCH_GRACE_MS)) {
     return t.batch.ids.includes(agentId) ? t : { ...t, batch: { ...t.batch, ids: [...t.batch.ids, agentId] } }
   }
   const old = t.batch
