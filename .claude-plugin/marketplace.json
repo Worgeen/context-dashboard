@@ -1,0 +1,5 @@
+{
+  "name": "context-dashboard",
+  "owner": { "name": "Worgeen" },
+  "plugins": [{ "name": "context-dashboard", "source": "./" }]
+}
