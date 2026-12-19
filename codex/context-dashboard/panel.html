@@ -1,0 +1,15 @@
+<section id="context-dashboard" aria-label="Painel de contexto">
+  <h3>Contexto da conversa</h3>
+  <p>{{used}} de {{capacity}} tokens · {{percent}}%</p>
+  <div class="progress" role="progressbar" aria-label="Janela de contexto" aria-valuenow="{{width}}" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:{{width}}%"></div></div>
+  <p class="text-small">Última chamada registrada · {{time}}</p>
+  <hr>
+  <h4>Limites da conta</h4>
+  {{limits}}
+  <h4>Árvore de subagentes</h4>
+  {{tree}}
+  <details><summary>Identificação e uso da conversa</summary>
+    <p style="overflow-wrap:anywhere">{{id}}</p>
+    <p>{{output}} tokens gerados no acumulado da sessão</p>
+  </details>
+</section>

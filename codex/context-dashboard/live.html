@@ -1,0 +1,29 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Contexto da conversa</title>
+<style>
+:root{color-scheme:light dark;font:15px/1.5 system-ui}body{margin:0;padding:1.2rem;max-width:48rem}h3{font-size:1.5rem;margin:0}h4{margin:1.4rem 0 .4rem}p{margin:.55rem 0}progress,.progress{width:100%;height:.6rem;accent-color:#329684}.progress{background:color-mix(in srgb,CanvasText 15%,Canvas);border-radius:1rem;overflow:hidden}.progress-bar{height:100%;background:#329684}hr{opacity:.25;margin:1.3rem 0}details{margin-top:1.2rem}.text-small,summary,small{font-size:.85rem}ul{padding-inline-start:1.3em}
+</style>
+<main id="dashboard-live"></main><small id="status" role="status">Aguardando a primeira leitura…</small>
+<script>
+const panel = document.querySelector('main')
+const status = document.querySelector('#status')
+let previous
+async function refresh() {
+  try {
+    if (!document.hidden) {
+      const response = await fetch(location.pathname + '/data', {cache:'no-store'})
+      if (!response.ok) throw Error()
+      const html = await response.text()
+      if (html !== previous) {
+        const expanded = panel.querySelector('details')?.open
+        panel.innerHTML = html
+        if (expanded) panel.querySelector('details').open = true
+        previous = html
+      }
+      status.textContent = 'Atualização automática ativa'
+    }
+  } catch { status.textContent = 'Leitura indisponível. Tentando novamente…' }
+  setTimeout(refresh, 2000)
+}
+refresh()
+</script></html>
